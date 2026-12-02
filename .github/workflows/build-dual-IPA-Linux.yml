@@ -335,32 +335,32 @@ jobs:
           PY
           grep -n 'makeLibrary(source: KaraokeBackgroundShader.source' Sources/EeveeSpotify/Karaoke/KaraokeMetalBackgroundView.swift
 
-      - name: Skip unavailable Metal compiler step
-        if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
-        run: |
-          # current upstream's Makefile compiles the karaoke shader with
-          # Xcode's metal/metallib during the build. Linux has neither. the
-          # karaoke view falls back to a gradient when the .metallib is
-          # missing, so drop that block like eeveeTest's older Makefile does.
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("Makefile")
-          lines = p.read_text().splitlines(keepends=True)
-          start = next((i for i, l in enumerate(lines)
-                        if "Compile the karaoke background Metal shader" in l), None)
-          if start is None:
-              print("Metal block already absent")
-          else:
-              end = next(i for i, l in enumerate(lines)
-                         if i >= start and "KaraokeBackgroundShader.metallib" in l)
-              lines[start:end + 1] = [
-                  "\t# The iOS Metal runtime compiles the embedded shader source.\n",
-                  "\t# Linux CI has no Xcode metal/metallib; gradient fallback is fine.\n",
-              ]
-              p.write_text("".join(lines))
-              print("Metal build step removed from Makefile")
-          PY
-          grep -n 'xcrun -sdk iphoneos metal' Makefile || true
+      # - name: Skip unavailable Metal compiler step
+      #   if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
+      #   run: |
+      #     # current upstream's Makefile compiles the karaoke shader with
+      #     # Xcode's metal/metallib during the build. Linux has neither. the
+      #     # karaoke view falls back to a gradient when the .metallib is
+      #     # missing, so drop that block like eeveeTest's older Makefile does.
+      #     python3 - <<'PY'
+      #     from pathlib import Path
+      #     p = Path("Makefile")
+      #     lines = p.read_text().splitlines(keepends=True)
+      #     start = next((i for i, l in enumerate(lines)
+      #                   if "Compile the karaoke background Metal shader" in l), None)
+      #     if start is None:
+      #         print("Metal block already absent")
+      #     else:
+      #         end = next(i for i, l in enumerate(lines)
+      #                    if i >= start and "KaraokeBackgroundShader.metallib" in l)
+      #         lines[start:end + 1] = [
+      #             "\t# The iOS Metal runtime compiles the embedded shader source.\n",
+      #             "\t# Linux CI has no Xcode metal/metallib; gradient fallback is fine.\n",
+      #         ]
+      #         p.write_text("".join(lines))
+      #         print("Metal build step removed from Makefile")
+      #     PY
+      #     grep -n 'xcrun -sdk iphoneos metal' Makefile || true
 
       - name: Provide xcrun compatibility shim
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
