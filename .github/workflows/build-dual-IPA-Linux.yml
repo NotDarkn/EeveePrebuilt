@@ -519,7 +519,7 @@ jobs:
       - name: Build .deb (${{ matrix.scheme }})
         id: build-deb-package
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
-        run: make package FINALPACKAGE=1
+        run: make package FINALPACKAGE=1 SKIP_KARAOKE_SHADER=1
 
       - name: Save completed .deb cache
         if: steps.build-deb-package.outcome == 'success' && steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
