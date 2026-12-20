@@ -5,7 +5,7 @@ on:
     inputs:
       branch:
         description: "Branch to build from"
-        default: "Master"
+        default: "7.6.0-beta"
         required: true
         type: string 
       ipa_url:
@@ -311,65 +311,81 @@ jobs:
           ipapatch --input "$OUT_IPA" --inplace --noconfirm \
                    --dylib packages/zxPluginsInject.dylib
                    
-      - name: Add Pixie download manager (Spotify 9.2.0+)
+      - name: Add Pixie download manager (targeted or code-shape build)
+        if: ${{ inputs.ipa_url != '' }}
         run: |
-          # if [ "$SPOT_VERSION_SHORT" != "9.2.2" ]; then
-          #   echo "::warning::Pixie download manager supports Spotify 9.2.2 or lower only (this IPA is $SPOT_VERSION_SHORT); skipping."
-          #   LYRICS_IPA="$RUNNER_TEMP/$(basename "$OUT_IPA")"
-          #   python3 NativeDownloads/tools/package_lyrics_viewer.py "$OUT_IPA" --output "$LYRICS_IPA"
-          #   mv -f "$LYRICS_IPA" "$OUT_IPA"
-          #   exit 0
-          # fi
-          export PIXIE_TARGET="targets/spotify-$SPOT_VERSION_SHORT.json"
-          python3 NativeDownloads/tools/port/regenerate_headers.py
-          python3 NativeDownloads/tools/validate_eevee_9192.py
-          EEVEE_DYLIB=$DYLIB_SRC
+          TARGET_PROFILE="NativeDownloads/targets/spotify-$SPOT_VERSION_SHORT.json"
+          EEVEE_DYLIB=$(find "$RUNNER_TEMP/deb-extract" -name 'EeveeSpotify.dylib' | head -1)
           PIXIE_OUT="$RUNNER_TEMP/pixie/$(basename "$OUT_IPA")"
           mkdir -p "$(dirname "$PIXIE_OUT")"
-          python3 NativeDownloads/tools/build_eevee_9192.py "$OUT_IPA" \
-              --eevee-dylib "$EEVEE_DYLIB" --output "$PIXIE_OUT" > "$RUNNER_TEMP/pixie-report.json"
+          if [ -f "$TARGET_PROFILE" ]; then
+            export PIXIE_TARGET="targets/spotify-$SPOT_VERSION_SHORT.json"
+            python3 NativeDownloads/tools/port/regenerate_headers.py
+            python3 NativeDownloads/tools/validate_eevee_9192.py
+            python3 NativeDownloads/tools/build_eevee_9192.py "$OUT_IPA" \
+                --eevee-dylib "$EEVEE_DYLIB" --output "$PIXIE_OUT" > "$RUNNER_TEMP/pixie-report.json"
+          else
+            echo "::notice::No target profile for Spotify $SPOT_VERSION_SHORT; building Pixie from code shapes only."
+            python3 NativeDownloads/tools/build_eevee_9192.py --generic "$OUT_IPA" \
+                --eevee-dylib "$EEVEE_DYLIB" --output "$PIXIE_OUT" > "$RUNNER_TEMP/pixie-report.json"
+          fi
+          # Report what the build installed; a skipped code-shape patch is a warning, not a failure.
+          python3 - "${PIXIE_OUT%.ipa}.build.json" "$SPOT_VERSION_SHORT" <<'PY'
+          import json, os, sys
+          report = json.load(open(sys.argv[1]))
+          rows = []
+          for label, key in (("Restriction guard", "native_limits"), ("Key request mode", "key_request_mode"),
+                             ("Offline access default", "offline_access_default"),
+                             ("Offline Backup default", "offline_backup_default")):
+              result = report.get(key) or {}
+              applied = bool(result.get("applied"))
+              rows.append(f"| {label} | {'installed' if applied else 'skipped: ' + str(result.get('reason'))} |")
+              if not applied and key in ("native_limits", "key_request_mode"):
+                  print(f"::warning::{label} not installed on Spotify {sys.argv[2]}: {result.get('reason')}")
+          mode = "code-shape (no target profile; export unavailable)" if report.get("generic") else "targeted profile"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"### Pixie on Spotify {sys.argv[2]}: {mode}\n\n| Patch | Result |\n|---|---|\n"
+                            + "\n".join(rows) + "\n")
+          PY
           mv -f "$PIXIE_OUT" "$OUT_IPA"
           unzip -l "$OUT_IPA" | grep SpotifyAudioProbe.dylib \
               || { echo "::error::SpotifyAudioProbe.dylib missing from IPA"; exit 1; }
-          echo "Pixie companion bundled: Payload/Spotify.app/Frameworks/SpotifyAudioProbe.dylib"
+          if [ ! -f "$TARGET_PROFILE" ]; then
+            LYRICS_IPA="$RUNNER_TEMP/lyrics-$(basename "$OUT_IPA")"
+            python3 NativeDownloads/tools/package_lyrics_viewer.py "$OUT_IPA" --output "$LYRICS_IPA"
+            mv -f "$LYRICS_IPA" "$OUT_IPA"
+          fi
 
-      - name: (UNPATCHED) Strip incompatible bundles
-        if: matrix.variant == 'Unpatched'
+      - name: Drop stale signature data from every binary (AltServer/AltStore crash on it)
+        if: ${{ inputs.ipa_url != '' }}
         run: |
-          chmod +x Tools/strip-ipa-modified.sh
-          Tools/strip-ipa-modified.sh "$OUT_IPA"
+          # cyan/ipapatch re-sign the executable and the app extensions by appending a new signature, leaving the
+          # previous one as dead bytes that crash AltServer/AltStore (ldid asserts the string table ends right
+          # before the signature).
+          NORMALIZED="$RUNNER_TEMP/normalized/$(basename "$OUT_IPA")"
+          mkdir -p "$(dirname "$NORMALIZED")"
+          python3 NativeDownloads/tools/normalize_signature.py "$OUT_IPA" --output "$NORMALIZED"
+          mv -f "$NORMALIZED" "$OUT_IPA"
 
         # a friend on mine Discord offered to improve these two steps significantly
         # and when i heard "help" i interpreted it as "i'll help" and not "claude'll help", but hey it worked ig
       - name: Add Safari Extension & Strip Watch leftovers
         run: |
-          EXT_DIR="$RUNNER_TEMP/OpenSpotifySafariExtension" && rm -rf "$EXT_DIR"
+          EXT_DIR="$RUNNER_TEMP/OpenSpotifySafariExtension"
           git clone --depth 1 https://github.com/BillyCurtis/OpenSpotifySafariExtension.git "$EXT_DIR"
-          EXT_SRC="$EXT_DIR/OpenSpotifySafariExtension.appex"
-          [ -e "$EXT_SRC" ] || { echo "OpenSpotifySafariExtension.appex not found in repo" >&2; exit 1; }
+          [ -e "$EXT_DIR/OpenSpotifySafariExtension.appex" ] || { echo "appex not found" >&2; exit 1; }
+          OPENSPOTIFY_APPEX="$EXT_DIR/OpenSpotifySafariExtension.appex"
 
-          IPA_NAME="$(basename "$OUT_IPA")"
-          cd "$(dirname "$OUT_IPA")"
-          
-          zip -d "$IPA_NAME" \
-            "Payload/Spotify.app/PlugIns/OpenSpotifySafariExtension.appex/*" \
-            "Payload/Spotify.app/Watch/*" \
-            "Payload/Spotify.app/com.apple.WatchPlaceholder/*" \
-            "Payload/Spotify.app/WatchKit*" \
-            "Payload/WatchKitSupport/*" \
-            >/dev/null 2>&1 || true
-          
-          STAGE="$RUNNER_TEMP/appex_stage"
-          mkdir -p "$STAGE/Payload/Spotify.app/PlugIns"
-          cp -R "$EXT_SRC" "$STAGE/Payload/Spotify.app/PlugIns/OpenSpotifySafariExtension.appex"
-          
-          cd "$STAGE"
-          zip -qry "$OLDPWD/$IPA_NAME" "Payload/Spotify.app/PlugIns/OpenSpotifySafariExtension.appex"
+          # Strip the Watch app (it breaks sideloading), keep the other extensions, add the Safari extension
+          python3 Tools/ipa-edit.py "$OUT_IPA" --strip-watch --add-appex "$OPENSPOTIFY_APPEX"
           
       - name: Stage alternate app icons
         run: |
           chmod +x Tools/alt-icons-modified.sh
           Tools/alt-icons-modified.sh "$OUT_IPA"
+
+      - name: Verify IPA is safe for AltServer / AltStore
+        run: python3 Tools/check-ipa-altsafe.py "$OUT_IPA"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
