@@ -752,9 +752,9 @@ jobs:
             || { echo "::error::cross toolchain / SDK cache missing for Pixie"; exit 1; }
           OUT_ABS="$(cd "$(dirname "$OUT_IPA")" && pwd)/$(basename "$OUT_IPA")"
 
-          # Pixie's scripts live on NotDarkn's 7.6.0-beta branch, not in SideloadLabs
+          # Pixie's scripts live in NotDarkn's EeveePrebuilt, on the branch selected above
           rm -rf "$PIXIE_SRC"
-          git clone --depth 1 --branch 7.6.0-beta https://github.com/NotDarkn/EeveePrebuilt.git "$PIXIE_SRC"
+          git clone --depth 1 --branch "${{ inputs.branch }}" https://github.com/NotDarkn/EeveePrebuilt.git "$PIXIE_SRC"
           [ -f "$PIXIE_SRC/NativeDownloads/tools/build_eevee_9192.py" ] \
             || { echo "::error::Pixie scripts missing from source"; exit 1; }
 
