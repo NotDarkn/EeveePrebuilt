@@ -5,7 +5,7 @@ on:
     inputs:
       branch:
         description: "Branch to build from"
-        default: "7.6.0-beta"
+        default: "7.6.0"
         required: true
         type: string
       ipa_url:
