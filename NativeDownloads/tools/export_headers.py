@@ -63,25 +63,29 @@ def share_header():
 
 def sites_header():
     """Offsets and fields the runtime derives from the verified windows."""
-    layout1_address, layout1 = patch_export.window('layout1')
-    second = _word(layout1, 1)
-    if _is_bl(second):
-        # Spotify 9.2.6 outlines the load: bl helper (ldr x1,[x19,#..]; ldr x8,[x19,#imm]; ldr x9,[x0]; ret),
-        # then add x2,x8,#4. The helper is guarded as its own window.
-        helper_address, helper = patch_export.window('layout1_helper')
-        delta = second & 0x3ffffff
-        if delta & (1 << 25):
-            delta -= 1 << 26
-        if layout1_address + 4 + delta * 4 != helper_address or _word(helper, 3) != 0xd65f03c0 or \
-                _word(layout1, 3) != 0x91001102:
-            raise ValueError('Unexpected outlined owner descriptor access in layout1')
-        second = _word(helper, 1)
-    elif _word(layout1, 4) != 0x91001101:
-        raise ValueError('Unexpected owner descriptor access in layout1')
-    # ldr x8,[x19,#imm] must be the owner descriptor load that precedes add xN,x8,#4.
-    if second & 0xffc003ff != 0xf9400268:
-        raise ValueError('Unexpected owner descriptor access in layout1')
-    descriptor = ((second >> 10) & 0xfff) * 8
+    explicit = PROFILE.get('export', {}).get('owner_descriptor_offset')
+    if explicit is None:
+        layout1_address, layout1 = patch_export.window('layout1')
+        second = _word(layout1, 1)
+        if _is_bl(second):
+            # Spotify 9.2.6 outlines the load: bl helper (ldr x1,[x19,#..]; ldr x8,[x19,#imm]; ldr x9,[x0]; ret),
+            # then add x2,x8,#4. The helper is guarded as its own window.
+            helper_address, helper = patch_export.window('layout1_helper')
+            delta = second & 0x3ffffff
+            if delta & (1 << 25):
+                delta -= 1 << 26
+            if layout1_address + 4 + delta * 4 != helper_address or _word(helper, 3) != 0xd65f03c0 or \
+                    _word(layout1, 3) != 0x91001102:
+                raise ValueError('Unexpected outlined owner descriptor access in layout1')
+            second = _word(helper, 1)
+        elif _word(layout1, 4) != 0x91001101:
+            raise ValueError('Unexpected owner descriptor access in layout1')
+        # ldr x8,[x19,#imm] must be the owner descriptor load that precedes add xN,x8,#4.
+        if second & 0xffc003ff != 0xf9400268:
+            raise ValueError('Unexpected owner descriptor access in layout1')
+        descriptor = ((second >> 10) & 0xfff) * 8
+    else:
+        descriptor = int(explicit)
     caller, caller_code = patch_export.window('unseal_caller')
     if _word(caller_code, 5) != 0xd63f0100:
         raise ValueError('Unseal caller window does not end with blr x8')
