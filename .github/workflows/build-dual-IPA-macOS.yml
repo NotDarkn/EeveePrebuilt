@@ -95,6 +95,8 @@ jobs:
         run: |
           brew trust aws/tap azure/bicep
           brew install make dpkg ldid
+          python3 -m pip install --upgrade --break-system-packages \
+              git+https://github.com/asdfzxcvbn/pyzule-rw.git
           echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
 
       - name: Grab EeveeSwiftProtobuf.framework latest commit ID

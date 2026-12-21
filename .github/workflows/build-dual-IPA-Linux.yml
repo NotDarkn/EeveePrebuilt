@@ -111,6 +111,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential dpkg-dev fakeroot llvm make rsync zip
+          python3 -m pip install --upgrade --break-system-packages \
+              git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Install Linux Theos toolchain
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
