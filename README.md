@@ -3,7 +3,7 @@
 </a>
 
 ---
-**Last Update:** `12/21/26` (MM/DD/YY)
+**Last Update:** `12/21/26` (MM/DD/YY) <br />
 **Spotify Version:** `9.2.10.3040`
 
 This repository serves to provide prebuilt IPAs of [EeveeSpotifyReincarnated](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) while staying as updated as possible with both the tweak and Spotify. Originally made for myself, but now for everyone else too.
@@ -11,7 +11,7 @@ This repository serves to provide prebuilt IPAs of [EeveeSpotifyReincarnated](ht
 <sup>This repository is inspired from [@estrogencat](https://github.com/estrogencat)'s [EeveeIPA](https://github.com/estrogencat/EeveeIPA) repository.</sup>
 
 ## Download
-The latest prebuilt binaries can be found [here](https://github.com/NotDarkn/EeveePrebuilt/releases/latest).
+The latest prebuilt IPAs can be found [here](https://github.com/NotDarkn/EeveePrebuilt/releases/latest).
 
 ## How I Build
 1. Obtain the latest Spotify IPA URL from the [Decrypt IPA Store](https://decrypt.day/home).
