@@ -1,9 +1,18 @@
-# Builds the EeveeSpotify .debs and injects them into a decrypted Spotify IPA.
-# Linux assembles a Swift 6.3.2 / iOS 26.5 cross toolchain and uses Python
-# replacements for macOS-only tools (sips, PlistBuddy, codesign, xcrun).
-# Run with branch=7.6.0 to get the tweak source and Pixie download manager.
+# ============================================================================
+# EeveePrebuilt - Linux Release Pipeline
+# ============================================================================
+# Builds EeveeSpotify .deb packages (rootless, roothide) and injects them
+# into a decrypted Spotify IPA, with optional Pixie companion integration.
+#
+# The Linux runner assembles its own Swift 6.3.2 cross toolchain, iOS 26.5
+# SDK, Python/Pillow icon tooling, and ad-hoc code-signing shims.
+# Dispatch with branch=7.6.0 to obtain tweak sources and Pixie profiles.
+# ============================================================================
 name: Create EeveePrebuilts (Linux)
 
+# ----------------------------------------------------------------------
+# WORKFLOW DISPATCH INPUTS
+# ----------------------------------------------------------------------
 on:
   workflow_dispatch:
     inputs:
@@ -27,6 +36,9 @@ on:
         required: true
         type: boolean
 
+# ----------------------------------------------------------------------
+# PERMISSIONS AND GLOBAL ENVIRONMENT
+# ----------------------------------------------------------------------
 permissions:
   contents: read
 
@@ -39,8 +51,15 @@ env:
   PROTOBUF_RELEASE_TAG: "9.2.0-871a70e"
   PROTOBUF_RELEASE_COMMIT: "871a70e"
 
+# ----------------------------------------------------------------------
+# PIPELINE JOBS
+# ----------------------------------------------------------------------
 jobs:
-  # 1. Assemble the Linux cross toolchain and build rootless + roothide .debs.
+# ============================================================================
+# 1. BUILD DEBIAN PACKAGES (ROOTLESS + ROOTHIDE)
+# ============================================================================
+# Assembles the Linux Swift/iOS cross toolchain and compiles both .deb schemes.
+# ============================================================================
   build-deb:
     timeout-minutes: 120
     strategy:
@@ -58,6 +77,9 @@ jobs:
       THEOS: ${{ github.workspace }}/theos
       THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
     steps:
+      # ----------------------------------------------------------------------
+      # SOURCE CHECKOUT AND DEB CACHE
+      # ----------------------------------------------------------------------
       - name: Checkout EeveePrebuilt
         uses: actions/checkout@v7
         with:
@@ -90,6 +112,9 @@ jobs:
           echo "COMMIT_ID=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "COMMIT_ENV=$COMMIT" >> "$GITHUB_ENV"
 
+      # ----------------------------------------------------------------------
+      # LINUX CROSS-TOOLCHAIN ASSEMBLY
+      # ----------------------------------------------------------------------
       - name: Free disk space if low
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
         run: |
@@ -376,6 +401,9 @@ jobs:
           test -x "$THEOS/toolchain/linux/iphone/bin/swiftc"
           test -f "$THEOS/sdks/iPhoneOS${IOS_SDK_VERSION}.sdk/SDKSettings.json"
 
+      # ----------------------------------------------------------------------
+      # SWIFTPROTOBUF FRAMEWORK
+      # ----------------------------------------------------------------------
       - name: Find published EeveeSwiftProtobuf framework
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
         id: find-protobuf-release
@@ -498,6 +526,9 @@ jobs:
             ${{ env.THEOS }}/vendor/orion/.build
           key: orion_build-linux-cache-${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-${{ matrix.scheme }}
 
+      # ----------------------------------------------------------------------
+      # COMPILATION AND ARTIFACT PUBLICATION
+      # ----------------------------------------------------------------------
       - name: Build .deb (${{ matrix.scheme }})
         id: build-deb-package
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
@@ -527,7 +558,11 @@ jobs:
           path: ${{ env.DEB_PATH }}
           if-no-files-found: error
 
-  # 2. Inject the rootless .deb into the decrypted IPA (Unpatched + Patched).
+# ============================================================================
+# 2. BUILD INJECTED IPA VARIANTS (UNPATCHED + PATCHED)
+# ============================================================================
+# Injects the EeveeSpotify tweak, Pixie companion, alt icons, and validates AltStore safety.
+# ============================================================================
   build-ipa:
     needs: build-deb
     runs-on: ubuntu-24.04
@@ -552,6 +587,9 @@ jobs:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
           submodules: recursive
+      # ----------------------------------------------------------------------
+      # SOURCE CHECKOUT AND IPA TOOLING
+      # ----------------------------------------------------------------------
 
       - name: (PATCHED) Grab zxPluginsInject.dylib latest commit ID
         if: matrix.variant == 'Patched'
@@ -615,6 +653,9 @@ jobs:
             ipapatch --help >/dev/null
           fi
 
+      # ----------------------------------------------------------------------
+      # INPUT ACQUISITION AND VERSION DETECTION
+      # ----------------------------------------------------------------------
       - name: Mask decrypted .ipa URL
         uses: levibostian/action-hide-sensitive-inputs@v1
 
@@ -673,6 +714,9 @@ jobs:
           echo "SPOT_VERSION_SHORT=$VERSION_SHORT" >> $GITHUB_OUTPUT
           echo "SPOT_VERSION_SHORT=$VERSION_SHORT" >> $GITHUB_ENV
 
+      # ----------------------------------------------------------------------
+      # CORE TWEAK INJECTION
+      # ----------------------------------------------------------------------
       - name: Inject deb + framework into IPA (cyan)
         run: |
           mkdir -p Outputs/IPAS
@@ -711,6 +755,9 @@ jobs:
           ipapatch --input "$OUT_IPA" --inplace --noconfirm \
                    --dylib packages/zxPluginsInject.dylib
 
+      # ----------------------------------------------------------------------
+      # SIGNING SHIMS AND PIXIE COMPANION
+      # ----------------------------------------------------------------------
       - name: Restore cross toolchain for signing and Pixie
         if: inputs.ipa_url != ''
         uses: actions/cache/restore@v5
@@ -972,6 +1019,9 @@ jobs:
             mv -f "$LYRICS_IPA" "$OUT_ABS"
           fi
 
+      # ----------------------------------------------------------------------
+      # SIGNATURE NORMALIZATION AND IPA POST-PROCESSING
+      # ----------------------------------------------------------------------
       - name: Drop stale signature data from every binary (AltServer/AltStore crash on it)
         if: inputs.ipa_url != ''
         run: |
@@ -1191,6 +1241,9 @@ jobs:
       - name: Verify IPA is safe for AltServer / AltStore
         run: python3 Tools/check-ipa-altsafe.py "$OUT_IPA"
 
+      # ----------------------------------------------------------------------
+      # ARTIFACT PUBLICATION
+      # ----------------------------------------------------------------------
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
         with:
@@ -1198,7 +1251,11 @@ jobs:
           path: ${{ env.OUT_IPA }}
           if-no-files-found: error
 
-  # 3. Draft a release with all artifacts and bump the README header.
+# ============================================================================
+# 3. GITHUB RELEASE AND README MAINTENANCE
+# ============================================================================
+# Collects build artifacts, drafts the GitHub release, and updates README metadata.
+# ============================================================================
   github-release:
     needs: [build-ipa, build-deb]
     runs-on: ubuntu-latest
@@ -1212,6 +1269,9 @@ jobs:
       COMMIT_ID: ${{ needs.build-deb.outputs.COMMIT_ID }}
     if: inputs.github_release == true
     steps:
+      # ----------------------------------------------------------------------
+      # ARTIFACT COLLECTION
+      # ----------------------------------------------------------------------
       - name: Checkout (for tags)
         uses: actions/checkout@v7
         with:
@@ -1230,6 +1290,9 @@ jobs:
             echo "SPOTIFY_CHANGELOG=- Updated Spotify to version \`$SPOT_VERSION_FULL\` (*v$SPOT_VERSION*)" >> "$GITHUB_ENV"
           fi
 
+      # ----------------------------------------------------------------------
+      # RELEASE PUBLICATION
+      # ----------------------------------------------------------------------
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -1260,6 +1323,9 @@ jobs:
             EeveePrebuilt-*
             com.eevee.spotify_*
 
+      # ----------------------------------------------------------------------
+      # README UPDATE
+      # ----------------------------------------------------------------------
       - name: Update README header information
         run: |
           DATE=$(date -u +%m/%d/%y)
