@@ -769,15 +769,17 @@ jobs:
           for i, a in enumerate(args):
               if a == "--entitlements" and i + 1 < len(args):
                   ent = args[i + 1]
-          target = args[-1]
+          target = os.path.abspath(args[-1])
           cmd = [os.environ["RCODESIGN"], "sign"]
           if ent:
               # the scoped CLI arg defaults to @main, which is the binary
               # being signed. a config file path scope of "main" would be a
               # literal path named main and silently drop the entitlements.
-              cmd += ["--entitlements-xml-file", ent]
+              cmd += ["--entitlements-xml-file", os.path.abspath(ent)]
           cmd += [target]
-          subprocess.run(cmd, check=True)
+          # run from an empty dir so rcodesign cannot pick up a stray
+          # apple-codesign.toml from the build workspace
+          subprocess.run(cmd, check=True, cwd=os.environ["RUNNER_TEMP"])
           PY
           cat > "$PIXIE_SHIMS/dyld_info" <<'PY'
           #!/usr/bin/env python3
