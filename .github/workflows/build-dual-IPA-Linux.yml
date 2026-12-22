@@ -34,7 +34,8 @@ env:
   THEOS_SWIFT_TOOLCHAIN_VERSION: "6.3.2"
   IOS_SDK_VERSION: "26.5"
   IOS_SDK_SOURCE_COMMIT: "1b92ff4a8928f582876e1d388d1381c6a0c59eb9"
-  RCODESIGN_VERSION: "0.29.0"
+  # avoid the RCODESIGN_ prefix: rcodesign parses those as config keys
+  APPLE_CODESIGN_VERSION: "0.29.0"
   PROTOBUF_RELEASE_TAG: "9.2.0-871a70e"
   PROTOBUF_RELEASE_COMMIT: "871a70e"
 
@@ -739,11 +740,11 @@ jobs:
           # --force --sign - (and sometimes --entitlements) by these tools
           ARCH=$(uname -m)
           case "$ARCH" in
-            x86_64) RCODESIGN_ARCH=x86_64-unknown-linux-musl ;;
-            aarch64|arm64) RCODESIGN_ARCH=aarch64-unknown-linux-musl ;;
+            x86_64) TOOL_ARCH=x86_64-unknown-linux-musl ;;
+            aarch64|arm64) TOOL_ARCH=aarch64-unknown-linux-musl ;;
             *) echo "::error::unsupported runner architecture: $ARCH"; exit 1 ;;
           esac
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-${RCODESIGN_ARCH}.tar.gz" \
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-${TOOL_ARCH}.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP"
           RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
           [ -n "$RCODESIGN" ] || { echo "::error::rcodesign download failed"; exit 1; }
@@ -770,7 +771,7 @@ jobs:
               if a == "--entitlements" and i + 1 < len(args):
                   ent = args[i + 1]
           target = os.path.abspath(args[-1])
-          cmd = [os.environ["RCODESIGN"], "sign"]
+          cmd = [os.environ["SIGNER_BIN"], "sign"]
           if ent:
               # the scoped CLI arg defaults to @main, which is the binary
               # being signed. a config file path scope of "main" would be a
@@ -875,7 +876,7 @@ jobs:
           chmod +x "$PIXIE_SHIMS/codesign" "$PIXIE_SHIMS/dyld_info" "$PIXIE_SHIMS/xcrun"
 
           echo "$PIXIE_SHIMS" >> "$GITHUB_PATH"
-          echo "RCODESIGN=$RCODESIGN" >> "$GITHUB_ENV"
+          echo "SIGNER_BIN=$RCODESIGN" >> "$GITHUB_ENV"
           echo "LLVM_OBJDUMP=$OBJDUMP" >> "$GITHUB_ENV"
           echo "SHIM_SDK=$SDK" >> "$GITHUB_ENV"
 
