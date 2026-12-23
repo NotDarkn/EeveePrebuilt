@@ -35,9 +35,9 @@ on:
         required: true
         type: boolean
       use_avrea:
-        description: "Run on Avrea macOS runners instead of GitHub-hosted macos-latest? (labels: avrea-macos-26-{8,16}-vcpu, avrea-macos-27-{8,16}-vcpu)"
+        description: "Use Avrea macOS runners?"
         default: false
-        required: false
+        required: true
         type: boolean
 
 # ----------------------------------------------------------------------
