@@ -34,6 +34,11 @@ on:
         default: false
         required: true
         type: boolean
+      use_avrea:
+        description: "Run on Avrea macOS runners instead of GitHub-hosted macos-latest? (labels: avrea-macos-26-{8,16}-vcpu, avrea-macos-27-{8,16}-vcpu)"
+        default: false
+        required: false
+        type: boolean
 
 # ----------------------------------------------------------------------
 # PERMISSIONS AND GLOBAL ENVIRONMENT
@@ -64,7 +69,7 @@ jobs:
             theos_repository: theos/theos
           - scheme: roothide
             theos_repository: roothide/theos
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_avrea && 'avrea-macos-26-8-vcpu' || 'macos-latest' }}
     outputs:
       COMMIT_ID: ${{ steps.SETUP_COMMIT_ID.outputs.COMMIT_ID }}
     env:
@@ -210,7 +215,7 @@ jobs:
 # ============================================================================
   build-ipa:
     needs: build-deb
-    runs-on: macos-latest
+    runs-on: ${{ inputs.use_avrea && 'avrea-macos-26-8-vcpu' || 'macos-latest' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
