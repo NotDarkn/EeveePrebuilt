@@ -46,8 +46,6 @@ env:
   THEOS_SWIFT_TOOLCHAIN_VERSION: "6.3.2"
   IOS_SDK_VERSION: "26.5"
   IOS_SDK_SOURCE_COMMIT: "1b92ff4a8928f582876e1d388d1381c6a0c59eb9"
-  # avoid the RCODESIGN_ prefix: rcodesign parses those as config keys
-  APPLE_CODESIGN_VERSION: "0.29.0"
   PROTOBUF_RELEASE_TAG: "9.2.0-871a70e"
   PROTOBUF_RELEASE_COMMIT: "871a70e"
 
@@ -783,18 +781,11 @@ jobs:
           [ -f "$SDK/SDKSettings.json" ] && [ -x "$CLANG" ] && [ -x "$SWIFTC" ] \
             || { echo "::error::cross toolchain / SDK cache missing for signing shims"; exit 1; }
 
-          # real ad-hoc signer for Linux; codesign is only called with
-          # --force --sign - (and sometimes --entitlements) by these tools
-          ARCH=$(uname -m)
-          case "$ARCH" in
-            x86_64) TOOL_ARCH=x86_64-unknown-linux-musl ;;
-            aarch64|arm64) TOOL_ARCH=aarch64-unknown-linux-musl ;;
-            *) echo "::error::unsupported runner architecture: $ARCH"; exit 1 ;;
-          esac
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-${TOOL_ARCH}.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP"
-          RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
-          [ -n "$RCODESIGN" ] || { echo "::error::rcodesign download failed"; exit 1; }
+          # ldid ships in the cross toolchain and produces the ad-hoc signatures
+          # LiveContainer / Theos expect; rcodesign wrote .unsigned identities
+          # that dyld could silently refuse for weak-injected dylibs.
+          LDID="$THEOS/toolchain/linux/iphone/bin/ldid"
+          [ -x "$LDID" ] || { echo "::error::ldid missing from cross toolchain"; exit 1; }
           OBJDUMP="$(command -v llvm-objdump || command -v llvm-objdump-16 \
             || find /usr/lib/llvm-* -type f -name 'llvm-objdump*' -executable -print -quit)"
           [ -n "$OBJDUMP" ] || { echo "::error::llvm-objdump not found"; exit 1; }
@@ -818,16 +809,10 @@ jobs:
               if a == "--entitlements" and i + 1 < len(args):
                   ent = args[i + 1]
           target = os.path.abspath(args[-1])
-          cmd = [os.environ["SIGNER_BIN"], "sign"]
-          if ent:
-              # the scoped CLI arg defaults to @main, which is the binary
-              # being signed. a config file path scope of "main" would be a
-              # literal path named main and silently drop the entitlements.
-              cmd += ["--entitlements-xml-file", os.path.abspath(ent)]
-          cmd += [target]
-          # run from an empty dir so rcodesign cannot pick up a stray
-          # apple-codesign.toml from the build workspace
-          subprocess.run(cmd, check=True, cwd=os.environ["RUNNER_TEMP"])
+          # ldid -S<entitlements> preserves the XML entitlements slot exactly;
+          # ldid -S with no file signs ad-hoc with empty entitlements.
+          flag = "-S" + (os.path.abspath(ent) if ent else "")
+          subprocess.run([os.environ["LDID_BIN"], flag, target], check=True)
           PY
           cat > "$PIXIE_SHIMS/dyld_info" <<'PY'
           #!/usr/bin/env python3
@@ -923,7 +908,7 @@ jobs:
           chmod +x "$PIXIE_SHIMS/codesign" "$PIXIE_SHIMS/dyld_info" "$PIXIE_SHIMS/xcrun"
 
           echo "$PIXIE_SHIMS" >> "$GITHUB_PATH"
-          echo "SIGNER_BIN=$RCODESIGN" >> "$GITHUB_ENV"
+          echo "LDID_BIN=$LDID" >> "$GITHUB_ENV"
           echo "LLVM_OBJDUMP=$OBJDUMP" >> "$GITHUB_ENV"
           echo "SHIM_SDK=$SDK" >> "$GITHUB_ENV"
 
@@ -1240,6 +1225,60 @@ jobs:
 
       - name: Verify IPA is safe for AltServer / AltStore
         run: python3 Tools/check-ipa-altsafe.py "$OUT_IPA"
+
+      - name: Verify tweak load chain
+        run: |
+          python3 - "$OUT_IPA" <<'PY'
+          import struct, sys, zipfile
+
+          ipa = sys.argv[1]
+          with zipfile.ZipFile(ipa) as z:
+              names = set(z.namelist())
+              main = "Payload/Spotify.app/Spotify"
+              data = z.read(main)
+              assert data[:4] == b"\xcf\xfa\xed\xfe", "main executable is not thin arm64"
+              ncmds, _ = struct.unpack_from("<II", data, 16)
+              libs, rpaths = [], []
+              at = 32
+              for _ in range(ncmds):
+                  cmd, length = struct.unpack_from("<II", data, at)
+                  if cmd in (0xC, 0x80000018, 0x8000001F, 0x80000023):
+                      name_at = struct.unpack_from("<I", data, at + 8)[0]
+                      libs.append(data[at + name_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
+                  elif cmd == 0x8000001C:
+                      path_at = struct.unpack_from("<I", data, at + 8)[0]
+                      rpaths.append(data[at + path_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
+                  at += length
+              required = [
+                  "@rpath/EeveeSpotify.dylib",
+                  "@rpath/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf",
+                  "@rpath/Orion.framework/Orion",
+                  "@rpath/CydiaSubstrate.framework/CydiaSubstrate",
+              ]
+              for lib in required:
+                  assert lib in libs, "missing load command: " + lib
+              assert "@executable_path/Frameworks" in rpaths, "missing Frameworks rpath"
+              for path in (
+                  "Payload/Spotify.app/Frameworks/EeveeSpotify.dylib",
+                  "Payload/Spotify.app/Frameworks/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf",
+                  "Payload/Spotify.app/Frameworks/Orion.framework/Orion",
+                  "Payload/Spotify.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+                  "Payload/Spotify.app/EeveeSpotify.bundle/Info.plist",
+              ):
+                  assert path in names, "missing file in IPA: " + path
+              # EeveeSpotify.dylib must carry a valid ad-hoc signature
+              dylib = z.read("Payload/Spotify.app/Frameworks/EeveeSpotify.dylib")
+              ncmds, _ = struct.unpack_from("<II", dylib, 16)
+              sig = None
+              at = 32
+              for _ in range(ncmds):
+                  cmd, length = struct.unpack_from("<II", dylib, at)
+                  if cmd == 0x1D:
+                      sig = struct.unpack_from("<II", dylib, at + 8)
+                  at += length
+              assert sig and sig[0] + sig[1] <= len(dylib), "EeveeSpotify.dylib is unsigned"
+              print("PASS: EeveeSpotify tweak load chain and signature verified")
+          PY
 
       # ----------------------------------------------------------------------
       # ARTIFACT PUBLICATION
