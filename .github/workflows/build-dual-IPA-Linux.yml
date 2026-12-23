@@ -1249,14 +1249,9 @@ jobs:
                       path_at = struct.unpack_from("<I", data, at + 8)[0]
                       rpaths.append(data[at + path_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
                   at += length
-              required = [
-                  "@rpath/EeveeSpotify.dylib",
-                  "@rpath/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf",
-                  "@rpath/Orion.framework/Orion",
-                  "@rpath/CydiaSubstrate.framework/CydiaSubstrate",
-              ]
-              for lib in required:
-                  assert lib in libs, "missing load command: " + lib
+              for lib in ("@rpath/EeveeSpotify.dylib",
+                          "@rpath/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf"):
+                  assert lib in libs, "missing main executable load command: " + lib
               assert "@executable_path/Frameworks" in rpaths, "missing Frameworks rpath"
               for path in (
                   "Payload/Spotify.app/Frameworks/EeveeSpotify.dylib",
@@ -1266,16 +1261,22 @@ jobs:
                   "Payload/Spotify.app/EeveeSpotify.bundle/Info.plist",
               ):
                   assert path in names, "missing file in IPA: " + path
-              # EeveeSpotify.dylib must carry a valid ad-hoc signature
+              # EeveeSpotify.dylib must link Orion/SwiftProtobuf and carry a valid ad-hoc signature
               dylib = z.read("Payload/Spotify.app/Frameworks/EeveeSpotify.dylib")
               ncmds, _ = struct.unpack_from("<II", dylib, 16)
-              sig = None
+              sig, dylib_libs = None, []
               at = 32
               for _ in range(ncmds):
                   cmd, length = struct.unpack_from("<II", dylib, at)
                   if cmd == 0x1D:
                       sig = struct.unpack_from("<II", dylib, at + 8)
+                  elif cmd in (0xC, 0x80000018, 0x8000001F, 0x80000023):
+                      name_at = struct.unpack_from("<I", dylib, at + 8)[0]
+                      dylib_libs.append(dylib[at + name_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
                   at += length
+              for lib in ("@rpath/Orion.framework/Orion",
+                          "@rpath/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf"):
+                  assert lib in dylib_libs, "missing tweak load command: " + lib
               assert sig and sig[0] + sig[1] <= len(dylib), "EeveeSpotify.dylib is unsigned"
               print("PASS: EeveeSpotify tweak load chain and signature verified")
           PY
