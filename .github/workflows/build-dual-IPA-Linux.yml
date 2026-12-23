@@ -12,6 +12,11 @@ on:
         description: "URL to a decrypted Spotify IPA"
         required: false
         type: string
+      pixie:
+        description: "Add Pixie download manager (disabled on Linux until ESR 7.6.0 compatibility is fixed)"
+        default: false
+        required: false
+        type: boolean
       github_release:
         description: "Create a GitHub Release?"
         default: true
@@ -728,21 +733,21 @@ jobs:
                    --dylib packages/zxPluginsInject.dylib
 
       - name: Restore cross toolchain for Pixie
-        if: inputs.ipa_url != ''
+        if: inputs.pixie == true && inputs.ipa_url != ''
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.THEOS }}/toolchain/linux
           key: cross-toolchain-linux-${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-${{ env.IOS_SDK_VERSION }}
 
       - name: Restore iOS SDK for Pixie
-        if: inputs.ipa_url != ''
+        if: inputs.pixie == true && inputs.ipa_url != ''
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.THEOS }}/sdks/iPhoneOS${{ env.IOS_SDK_VERSION }}.sdk
           key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-1b92ff4
 
       - name: Add Pixie download manager
-        if: inputs.ipa_url != ''
+        if: inputs.pixie == true && inputs.ipa_url != ''
         env:
           PIXIE_SRC: ${{ runner.temp }}/pixie-src
           PIXIE_SHIMS: ${{ runner.temp }}/pixie-shims
