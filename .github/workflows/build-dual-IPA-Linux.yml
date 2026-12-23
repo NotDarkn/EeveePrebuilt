@@ -800,7 +800,7 @@ jobs:
 
           cat > "$PIXIE_SHIMS/codesign" <<'PY'
           #!/usr/bin/env python3
-          import os, subprocess, sys
+          import os, struct, subprocess, sys
           args = sys.argv[1:]
           if "--verify" in args:
               sys.exit(0)
@@ -809,6 +809,19 @@ jobs:
               if a == "--entitlements" and i + 1 < len(args):
                   ent = args[i + 1]
           target = os.path.abspath(args[-1])
+          # Theos already ad-hoc signs EeveeSpotify.dylib in the .deb. Pixie calls
+          # codesign -f -s - on it without entitlements; re-signing on Linux
+          # replaces the signature dyld accepts and makes iOS skip the tweak.
+          if ent is None:
+              data = open(target, "rb").read()
+              if len(data) > 32 and struct.unpack_from("<I", data, 0)[0] == 0xFEEDFACF:
+                  ncmds, _ = struct.unpack_from("<II", data, 16)
+                  at = 32
+                  for _ in range(ncmds):
+                      cmd, length = struct.unpack_from("<II", data, at)
+                      if cmd == 0x1D:
+                          sys.exit(0)
+                      at += length
           # ldid -S<entitlements> preserves the XML entitlements slot exactly;
           # ldid -S with no file signs ad-hoc with empty entitlements.
           flag = "-S" + (os.path.abspath(ent) if ent else "")
