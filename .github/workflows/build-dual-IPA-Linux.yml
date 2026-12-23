@@ -812,6 +812,8 @@ jobs:
           # Theos already ad-hoc signs EeveeSpotify.dylib in the .deb. Pixie calls
           # codesign -f -s - on it without entitlements; re-signing on Linux
           # replaces the signature dyld accepts and makes iOS skip the tweak.
+          # Pixie requires the dylib to differ from the input, so add trailing
+          # padding outside the code signature: hashes and dyld stay valid.
           if ent is None:
               data = open(target, "rb").read()
               if len(data) > 32 and struct.unpack_from("<I", data, 0)[0] == 0xFEEDFACF:
@@ -820,6 +822,9 @@ jobs:
                   for _ in range(ncmds):
                       cmd, length = struct.unpack_from("<II", data, at)
                       if cmd == 0x1D:
+                          pad = 16 - (len(data) % 16) or 16
+                          with open(target, "ab") as handle:
+                              handle.write(b"\0" * pad)
                           sys.exit(0)
                       at += length
           # ldid -S<entitlements> preserves the XML entitlements slot exactly;
