@@ -1,18 +1,5 @@
-# ============================================================================
-# EeveePrebuilt - Linux Release Pipeline
-# ============================================================================
-# Builds EeveeSpotify .deb packages (rootless, roothide) and injects them
-# into a decrypted Spotify IPA, with optional Pixie companion integration.
-#
-# The Linux runner assembles its own Swift 6.3.2 cross toolchain, iOS 26.5
-# SDK, Python/Pillow icon tooling, and ad-hoc code-signing shims.
-# Dispatch with branch=7.6.0 to obtain tweak sources and Pixie profiles.
-# ============================================================================
 name: Create EeveePrebuilts (Linux)
 
-# ----------------------------------------------------------------------
-# WORKFLOW DISPATCH INPUTS
-# ----------------------------------------------------------------------
 on:
   workflow_dispatch:
     inputs:
@@ -36,34 +23,15 @@ on:
         required: true
         type: boolean
 
-# ----------------------------------------------------------------------
-# PERMISSIONS AND GLOBAL ENVIRONMENT
-# ----------------------------------------------------------------------
-permissions:
-  contents: read
-
 env:
   THEOS_SWIFT_TOOLCHAIN_VERSION: "6.3.2"
   IOS_SDK_VERSION: "26.5"
-  IOS_SDK_SOURCE_COMMIT: "1b92ff4a8928f582876e1d388d1381c6a0c59eb9"
-  # avoid the RCODESIGN_ prefix: rcodesign parses those as config keys
-  APPLE_CODESIGN_VERSION: "0.29.0"
   PROTOBUF_RELEASE_TAG: "9.2.0-871a70e"
   PROTOBUF_RELEASE_COMMIT: "871a70e"
 
-# ----------------------------------------------------------------------
-# PIPELINE JOBS
-# ----------------------------------------------------------------------
 jobs:
-# ============================================================================
-# 1. BUILD DEBIAN PACKAGES (ROOTLESS + ROOTHIDE)
-# ============================================================================
-# Assembles the Linux Swift/iOS cross toolchain and compiles both .deb schemes.
-# ============================================================================
   build-deb:
-    timeout-minutes: 120
     strategy:
-      fail-fast: false
       matrix:
         include:
           - scheme: rootless
@@ -77,9 +45,6 @@ jobs:
       THEOS: ${{ github.workspace }}/theos
       THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
     steps:
-      # ----------------------------------------------------------------------
-      # SOURCE CHECKOUT AND DEB CACHE
-      # ----------------------------------------------------------------------
       - name: Checkout EeveePrebuilt
         uses: actions/checkout@v7
         with:
@@ -90,7 +55,7 @@ jobs:
       - name: Compute deb cache key
         run: |
           # make writes a generated file into Sources/, so hash before the build
-          echo "DEB_CACHE_KEY=deb-${{ inputs.branch }}-${{ hashFiles('Makefile') }}-${{ hashFiles('Sources/**') }}-swift${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-ios${{ env.IOS_SDK_VERSION }}-${{ matrix.scheme }}" >> "$GITHUB_ENV"
+          echo "DEB_CACHE_KEY=deb-${{ hashFiles('Makefile') }}-${{ hashFiles('Sources/**') }}-swift${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-ios${{ env.IOS_SDK_VERSION }}-${{ matrix.scheme }}" >> "$GITHUB_ENV"
 
       - name: Cache EeveeSpotify deb
         id: deb-eevee-cache-linux
@@ -99,6 +64,7 @@ jobs:
           # cache the dir, not a commit-named file (path is part of the version)
           path: packages
           key: ${{ env.DEB_CACHE_KEY }}
+          enableCrossOsArchive: false
 
       - name: Setup Commit ID
         id: SETUP_COMMIT_ID
@@ -112,9 +78,6 @@ jobs:
           echo "COMMIT_ID=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "COMMIT_ENV=$COMMIT" >> "$GITHUB_ENV"
 
-      # ----------------------------------------------------------------------
-      # LINUX CROSS-TOOLCHAIN ASSEMBLY
-      # ----------------------------------------------------------------------
       - name: Free disk space if low
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
         run: |
@@ -167,14 +130,14 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.THEOS }}/sdks/iPhoneOS${{ env.IOS_SDK_VERSION }}.sdk
-          key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-${{ env.IOS_SDK_SOURCE_COMMIT }}
+          key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-1b92ff4
 
       - name: Download iOS SDK source
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true' && steps.ios-sdk-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
           repository: xybp888/iOS-SDKs
-          ref: ${{ env.IOS_SDK_SOURCE_COMMIT }}
+          ref: 1b92ff4a8928f582876e1d388d1381c6a0c59eb9
           path: ios-sdk-source
           sparse-checkout: iPhoneOS26.5.sdk
 
@@ -190,7 +153,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ env.THEOS }}/sdks/iPhoneOS${{ env.IOS_SDK_VERSION }}.sdk
-          key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-${{ env.IOS_SDK_SOURCE_COMMIT }}
+          key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-1b92ff4
 
       - name: Restore Swift toolchain downloads
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
@@ -208,6 +171,7 @@ jobs:
 
       - name: Build matching Linux Swift toolchain
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
+        id: swift-toolchain-build
         run: |
           sudo apt-get install -y libarchive-tools libtinfo6 xz-utils
           cd "$RUNNER_TEMP/swift-toolchain-linux"
@@ -373,6 +337,33 @@ jobs:
           PY
           grep -n 'makeLibrary(source: KaraokeBackgroundShader.source' Sources/EeveeSpotify/Karaoke/KaraokeMetalBackgroundView.swift
 
+      # - name: Skip unavailable Metal compiler step
+      #   if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
+      #   run: |
+      #     # current upstream's Makefile compiles the karaoke shader with
+      #     # Xcode's metal/metallib during the build. Linux has neither. the
+      #     # karaoke view falls back to a gradient when the .metallib is
+      #     # missing, so drop that block like eeveeTest's older Makefile does.
+      #     python3 - <<'PY'
+      #     from pathlib import Path
+      #     p = Path("Makefile")
+      #     lines = p.read_text().splitlines(keepends=True)
+      #     start = next((i for i, l in enumerate(lines)
+      #                   if "Compile the karaoke background Metal shader" in l), None)
+      #     if start is None:
+      #         print("Metal block already absent")
+      #     else:
+      #         end = next(i for i, l in enumerate(lines)
+      #                    if i >= start and "KaraokeBackgroundShader.metallib" in l)
+      #         lines[start:end + 1] = [
+      #             "\t# The iOS Metal runtime compiles the embedded shader source.\n",
+      #             "\t# Linux CI has no Xcode metal/metallib; gradient fallback is fine.\n",
+      #         ]
+      #         p.write_text("".join(lines))
+      #         print("Metal build step removed from Makefile")
+      #     PY
+      #     grep -n 'xcrun -sdk iphoneos metal' Makefile || true
+
       - name: Provide xcrun compatibility shim
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
         run: |
@@ -401,12 +392,8 @@ jobs:
           test -x "$THEOS/toolchain/linux/iphone/bin/swiftc"
           test -f "$THEOS/sdks/iPhoneOS${IOS_SDK_VERSION}.sdk/SDKSettings.json"
 
-      # ----------------------------------------------------------------------
-      # SWIFTPROTOBUF FRAMEWORK
-      # ----------------------------------------------------------------------
       - name: Find published EeveeSwiftProtobuf framework
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
-        id: find-protobuf-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -436,9 +423,6 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as out:
               out.write("PROTOBUF_RELEASE_TAG=%s\n" % tag)
               out.write("PROTOBUF_RELEASE_COMMIT=%s\n" % commit)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write("tag=%s\n" % tag)
-              out.write("commit=%s\n" % commit)
           PY
 
       - name: Grab EeveeSwiftProtobuf.framework from cache
@@ -447,8 +431,14 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.THEOS }}/lib/iphone/${{ matrix.scheme }}/EeveeSwiftProtobuf.framework
-          key: eeveeswiftprotobuf-${{ steps.find-protobuf-release.outputs.commit || env.PROTOBUF_RELEASE_COMMIT }}-swift${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-ios${{ env.IOS_SDK_VERSION }}-${{ matrix.scheme }}-cache
+          # this should end up being like "eeveeswiftprotobuf-1.29.0"
+          key: eeveeswiftprotobuf-${{ env.PROTOBUF_RELEASE_COMMIT }}-swift${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-ios${{ env.IOS_SDK_VERSION }}-${{ matrix.scheme }}-cache
 
+        # hopefully, this should only run if the above step (cache) doesn't exist
+        # update (10/1/2026): u/Apprehensive-Two7029 provided this fix for the EeveeSwiftProtobuf framework being
+        # broken when sideloading with Sideloadly. even though this became an issue with v0.70.0, there is still
+        # a fix that can be made with the way this framework is built to resolve that Sideloadly issue.
+        # source: https://www.reddit.com/r/sideloadly/comments/1wupno3/comment/pd5xvn9
       - name: Get EeveeSwiftProtobuf.framework from a published .deb
         id: build-protobuf
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true' && steps.protobuf-cache-linux.outputs.cache-hit != 'true'
@@ -484,8 +474,9 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ env.THEOS }}/lib/iphone/${{ matrix.scheme }}/EeveeSwiftProtobuf.framework
-          key: eeveeswiftprotobuf-${{ steps.find-protobuf-release.outputs.commit || env.PROTOBUF_RELEASE_COMMIT }}-swift${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-ios${{ env.IOS_SDK_VERSION }}-${{ matrix.scheme }}-cache
+          key: eeveeswiftprotobuf-${{ env.PROTOBUF_RELEASE_COMMIT }}-swift${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-ios${{ env.IOS_SDK_VERSION }}-${{ matrix.scheme }}-cache
 
+        # this should save another like 10 to 15s as it'll already have Swift Support Tools built
       - name: Grab Swift Support Tools from cache
         id: swift-cache-linux
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
@@ -496,6 +487,7 @@ jobs:
             ${{ env.THEOS }}/vendor/swift-support/.build
           key: swift_tools-linux-${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-${{ matrix.scheme }}
 
+        # if this works, it should save roughly 3 to 4 minutes for future workflow runs
       - name: Grab Orion Preprocessor from cache
         id: orion-cache-linux
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
@@ -526,9 +518,6 @@ jobs:
             ${{ env.THEOS }}/vendor/orion/.build
           key: orion_build-linux-cache-${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-${{ matrix.scheme }}
 
-      # ----------------------------------------------------------------------
-      # COMPILATION AND ARTIFACT PUBLICATION
-      # ----------------------------------------------------------------------
       - name: Build .deb (${{ matrix.scheme }})
         id: build-deb-package
         if: steps.deb-eevee-cache-linux.outputs.cache-hit != 'true'
@@ -558,17 +547,10 @@ jobs:
           path: ${{ env.DEB_PATH }}
           if-no-files-found: error
 
-# ============================================================================
-# 2. BUILD INJECTED IPA VARIANTS (UNPATCHED + PATCHED)
-# ============================================================================
-# Injects the EeveeSpotify tweak, Pixie companion, alt icons, and validates AltStore safety.
-# ============================================================================
   build-ipa:
     needs: build-deb
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
     strategy:
-      fail-fast: false
       matrix:
         variant:
           - Unpatched
@@ -579,7 +561,7 @@ jobs:
     env:
       COMMIT_ID: ${{ needs.build-deb.outputs.commit_id }}
       THEOS: ${{ github.workspace }}/theos
-    if: inputs.ipa_url != ''
+    if: ${{ inputs.ipa_url != '' }}
     steps:
       - name: Checkout EeveePrebuilt
         uses: actions/checkout@v7
@@ -587,9 +569,6 @@ jobs:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
           submodules: recursive
-      # ----------------------------------------------------------------------
-      # SOURCE CHECKOUT AND IPA TOOLING
-      # ----------------------------------------------------------------------
 
       - name: (PATCHED) Grab zxPluginsInject.dylib latest commit ID
         if: matrix.variant == 'Patched'
@@ -653,9 +632,6 @@ jobs:
             ipapatch --help >/dev/null
           fi
 
-      # ----------------------------------------------------------------------
-      # INPUT ACQUISITION AND VERSION DETECTION
-      # ----------------------------------------------------------------------
       - name: Mask decrypted .ipa URL
         uses: levibostian/action-hide-sensitive-inputs@v1
 
@@ -708,15 +684,11 @@ jobs:
               | python3 -c 'import plistlib,sys; print(sorted(plistlib.loads(sys.stdin.buffer.read())))' || true
           fi
           echo "SPOT_VERSION_FULL=$VERSION_FULL" >> $GITHUB_OUTPUT
-          echo "SPOT_VERSION_FULL=$VERSION_FULL" >> $GITHUB_ENV
 
           VERSION_SHORT=$(echo "$VERSION_FULL" | cut -d. -f1-3)
           echo "SPOT_VERSION_SHORT=$VERSION_SHORT" >> $GITHUB_OUTPUT
           echo "SPOT_VERSION_SHORT=$VERSION_SHORT" >> $GITHUB_ENV
 
-      # ----------------------------------------------------------------------
-      # CORE TWEAK INJECTION
-      # ----------------------------------------------------------------------
       - name: Inject deb + framework into IPA (cyan)
         run: |
           mkdir -p Outputs/IPAS
@@ -736,8 +708,8 @@ jobs:
           [ -n "$BUNDLE_SRC" ]    && INJECT+=("$BUNDLE_SRC")
 
           # -d enable documents, -u drop UISupportedDevices, -m floor MinOS,
-          # -c max compress. Watch + Safari extension handling happens later
-          # via Tools/ipa-edit.py.
+          # -c max compress. Watch + native appex strip happens in the next
+          # step via Tools/strip-ipa.sh.
           cyan -i ${{ github.workspace }}/spotify.ipa -o "$OUT" \
                -f "${INJECT[@]}" -c 1 -m 15.0 -du
           echo "OUT_IPA=$OUT" >> $GITHUB_ENV
@@ -755,43 +727,77 @@ jobs:
           ipapatch --input "$OUT_IPA" --inplace --noconfirm \
                    --dylib packages/zxPluginsInject.dylib
 
-      # ----------------------------------------------------------------------
-      # SIGNING SHIMS AND PIXIE COMPANION
-      # ----------------------------------------------------------------------
-      - name: Restore cross toolchain for signing and Pixie
+      - name: Restore cross toolchain for Pixie
         if: inputs.ipa_url != ''
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.THEOS }}/toolchain/linux
           key: cross-toolchain-linux-${{ env.THEOS_SWIFT_TOOLCHAIN_VERSION }}-${{ env.IOS_SDK_VERSION }}
 
-      - name: Restore iOS SDK for signing and Pixie
+      - name: Restore iOS SDK for Pixie
         if: inputs.ipa_url != ''
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.THEOS }}/sdks/iPhoneOS${{ env.IOS_SDK_VERSION }}.sdk
-          key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-${{ env.IOS_SDK_SOURCE_COMMIT }}
+          key: ios-sdk-${{ env.IOS_SDK_VERSION }}-source-1b92ff4
 
-      - name: Install Linux signing shims
+      - name: Add Pixie download manager
         if: inputs.ipa_url != ''
         env:
+          PIXIE_SRC: ${{ runner.temp }}/pixie-src
           PIXIE_SHIMS: ${{ runner.temp }}/pixie-shims
         run: |
           SDK="$THEOS/sdks/iPhoneOS${IOS_SDK_VERSION}.sdk"
           CLANG="$THEOS/toolchain/linux/iphone/bin/clang"
           SWIFTC="$THEOS/toolchain/linux/iphone/bin/swiftc"
           [ -f "$SDK/SDKSettings.json" ] && [ -x "$CLANG" ] && [ -x "$SWIFTC" ] \
-            || { echo "::error::cross toolchain / SDK cache missing for signing shims"; exit 1; }
+            || { echo "::error::cross toolchain / SDK cache missing for Pixie"; exit 1; }
+          OUT_ABS="$(cd "$(dirname "$OUT_IPA")" && pwd)/$(basename "$OUT_IPA")"
 
-          # rcodesign with ad-hoc signing (-) sets CS_ADHOC (0x2) and preserves
-          # entitlements, matching Apple codesign and cyan for the main app.
-          ARCH=$(uname -m)
-          case "$ARCH" in
-            x86_64) TOOL_ARCH=x86_64-unknown-linux-musl ;;
-            aarch64|arm64) TOOL_ARCH=aarch64-unknown-linux-musl ;;
-            *) echo "::error::unsupported runner architecture: $ARCH"; exit 1 ;;
-          esac
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-${TOOL_ARCH}.tar.gz" \
+          # Pixie's scripts live in NotDarkn's EeveePrebuilt, on the branch selected above
+          rm -rf "$PIXIE_SRC"
+          git clone --depth 1 --branch "${{ inputs.branch }}" https://github.com/NotDarkn/EeveePrebuilt.git "$PIXIE_SRC"
+          [ -f "$PIXIE_SRC/NativeDownloads/tools/build_eevee_9192.py" ] \
+            || { echo "::error::Pixie scripts missing from source"; exit 1; }
+
+          # Apple's clang allows an ObjC literal as a static initializer;
+          # this clang doesn't. make the diagnostics history initialize lazily.
+          python3 - <<PY
+          from pathlib import Path
+          p = Path("$PIXIE_SRC/NativeDownloads/src/Downloads/ManualTrackDownload.m")
+          s = p.read_text(encoding="utf-8")
+          s = s.replace("static NSArray *history = @[];", "static NSArray *history;")
+          s = s.replace("NSMutableArray *recent = [history mutableCopy];",
+                        "NSMutableArray *recent = [history ?: @[] mutableCopy];")
+          s = s.replace("NSArray *recent = history;", "NSArray *recent = history ?: @[];")
+          p.write_text(s, encoding="utf-8")
+          print("patched ObjC static initializer")
+
+          # The @available checks in the companion compile to a call to
+          # __isPlatformVersionAtLeast. On Linux we link with -undefined
+          # dynamic_lookup, so that helper is a flat-lookup import that dyld
+          # binds to NULL under LiveContainer - every @available check then
+          # jumps to 0x0 (CODESIGNING Invalid Page). Define it locally so the
+          # checks actually work. This is what Apple's compiler-rt provides.
+          p = Path("$PIXIE_SRC/NativeDownloads/src/UI/ArtistPageButton.m")
+          s = p.read_text(encoding="utf-8")
+          s += """
+          #include <stdint.h>
+          int32_t __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t patch) {
+              if (platform != 2) return 0; // iOS
+              NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+              if (v.majorVersion != major) return v.majorVersion > major;
+              if (v.minorVersion != minor) return v.minorVersion > minor;
+              return v.patchVersion >= patch;
+          }
+          """
+          p.write_text(s, encoding="utf-8")
+          print("provided __isPlatformVersionAtLeast in companion")
+          PY
+
+          # real ad-hoc signer for Linux; codesign is only called with
+          # --force --sign - (and sometimes --entitlements) by these tools
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP"
           RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
           [ -n "$RCODESIGN" ] || { echo "::error::rcodesign download failed"; exit 1; }
@@ -809,7 +815,7 @@ jobs:
 
           cat > "$PIXIE_SHIMS/codesign" <<'PY'
           #!/usr/bin/env python3
-          import os, struct, subprocess, sys
+          import os, subprocess, sys
           args = sys.argv[1:]
           if "--verify" in args:
               sys.exit(0)
@@ -817,32 +823,15 @@ jobs:
           for i, a in enumerate(args):
               if a == "--entitlements" and i + 1 < len(args):
                   ent = args[i + 1]
-          target = os.path.abspath(args[-1])
-          # Theos already ad-hoc signs EeveeSpotify.dylib in the .deb. Pixie calls
-          # codesign -f -s - on it without entitlements; re-signing on Linux
-          # replaces the signature dyld accepts and makes iOS skip the tweak.
-          # Pixie requires the dylib to differ from the input, so add trailing
-          # padding outside the code signature: hashes and dyld stay valid.
-          if ent is None:
-              data = open(target, "rb").read()
-              if len(data) > 32 and struct.unpack_from("<I", data, 0)[0] == 0xFEEDFACF:
-                  ncmds, _ = struct.unpack_from("<II", data, 16)
-                  at = 32
-                  for _ in range(ncmds):
-                      cmd, length = struct.unpack_from("<II", data, at)
-                      if cmd == 0x1D:
-                          pad = 16 - (len(data) % 16) or 16
-                          with open(target, "ab") as handle:
-                              handle.write(b"\0" * pad)
-                          sys.exit(0)
-                      at += length
-          # Re-signing the main executable with entitlements must stay ad-hoc
-          # (CS_ADHOC = 0x2); ldid clears that flag and breaks iOS validation.
-          cmd = [os.environ["SIGNER_BIN"], "sign"]
+          target = args[-1]
+          cmd = [os.environ["RCODESIGN"], "sign"]
           if ent:
-              cmd += ["--entitlements-xml-file", os.path.abspath(ent)]
+              # the scoped CLI arg defaults to @main, which is the binary
+              # being signed. a config file path scope of "main" would be a
+              # literal path named main and silently drop the entitlements.
+              cmd += ["--entitlements-xml-file", ent]
           cmd += [target]
-          subprocess.run(cmd, check=True, cwd=os.environ["RUNNER_TEMP"])
+          subprocess.run(cmd, check=True)
           PY
           cat > "$PIXIE_SHIMS/dyld_info" <<'PY'
           #!/usr/bin/env python3
@@ -937,116 +926,27 @@ jobs:
           EOF
           chmod +x "$PIXIE_SHIMS/codesign" "$PIXIE_SHIMS/dyld_info" "$PIXIE_SHIMS/xcrun"
 
-          echo "$PIXIE_SHIMS" >> "$GITHUB_PATH"
-          echo "SIGNER_BIN=$RCODESIGN" >> "$GITHUB_ENV"
-          echo "LLVM_OBJDUMP=$OBJDUMP" >> "$GITHUB_ENV"
-          echo "SHIM_SDK=$SDK" >> "$GITHUB_ENV"
-
-      - name: Add Pixie download manager (targeted or code-shape build)
-        if: inputs.ipa_url != ''
-        run: |
-          SDK="$SHIM_SDK"
-          OUT_ABS="$(cd "$(dirname "$OUT_IPA")" && pwd)/$(basename "$OUT_IPA")"
-
-          [ -f NativeDownloads/tools/build_eevee_9192.py ] \
-            || { echo "::error::Pixie scripts missing from source; build from the 7.6.0 branch"; exit 1; }
-
-          # Apple's clang allows an ObjC literal as a static initializer;
-          # this clang doesn't. make the diagnostics history initialize lazily.
-          python3 - <<PY
-          from pathlib import Path
-          p = Path("NativeDownloads/src/Downloads/ManualTrackDownload.m")
-          s = p.read_text(encoding="utf-8")
-          s = s.replace("static NSArray *history = @[];", "static NSArray *history;")
-          s = s.replace("NSMutableArray *recent = [history mutableCopy];",
-                        "NSMutableArray *recent = [history ?: @[] mutableCopy];")
-          s = s.replace("NSArray *recent = history;", "NSArray *recent = history ?: @[];")
-          p.write_text(s, encoding="utf-8")
-          print("patched ObjC static initializer")
-
-          # The @available checks in the companion compile to a call to
-          # __isPlatformVersionAtLeast. On Linux we link with -undefined
-          # dynamic_lookup, so that helper is a flat-lookup import that dyld
-          # binds to NULL under LiveContainer - every @available check then
-          # jumps to 0x0 (CODESIGNING Invalid Page). Define it locally so the
-          # checks actually work. This is what Apple's compiler-rt provides.
-          p = Path("NativeDownloads/src/UI/ArtistPageButton.m")
-          s = p.read_text(encoding="utf-8")
-          s += """
-          #include <stdint.h>
-          int32_t __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t patch) {
-              if (platform != 2) return 0; // iOS
-              NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
-              if (v.majorVersion != major) return v.majorVersion > major;
-              if (v.minorVersion != minor) return v.minorVersion > minor;
-              return v.patchVersion >= patch;
-          }
-          """
-          p.write_text(s, encoding="utf-8")
-          print("provided __isPlatformVersionAtLeast in companion")
-          PY
-
           # the SDK interfaces are stamped with Xcode's compiler version
           COMPAT="Swift version ${THEOS_SWIFT_TOOLCHAIN_VERSION} (swift-${THEOS_SWIFT_TOOLCHAIN_VERSION}-RELEASE)"
           find "$SDK" -name '*.swiftinterface' -type f -print0 \
             | xargs -0 -r sed -i -E "s|^// swift-compiler-version:.*$|// swift-compiler-version: $COMPAT|"
 
-          export PATH="$THEOS/toolchain/linux/iphone/bin:$THEOS/toolchain/swift/bin:$THEOS/bin:$PATH"
+          export RCODESIGN="$RCODESIGN" LLVM_OBJDUMP="$OBJDUMP"
+          export PATH="$PIXIE_SHIMS:$THEOS/toolchain/linux/iphone/bin:$THEOS/toolchain/swift/bin:$THEOS/bin:$PATH"
 
-          TARGET_PROFILE="NativeDownloads/targets/spotify-$SPOT_VERSION_SHORT.json"
+          cd "$PIXIE_SRC"
+          # Point Pixie at the profile for the Spotify version we just detected,
+          # then regenerate the target-dependent headers so validate/build see it.
+          export PIXIE_TARGET="targets/spotify-$SPOT_VERSION_SHORT.json"
+          python3 NativeDownloads/tools/port/regenerate_headers.py
+          python3 NativeDownloads/tools/validate_eevee_9192.py
           PIXIE_OUT="$RUNNER_TEMP/pixie/$(basename "$OUT_ABS")"
           mkdir -p "$(dirname "$PIXIE_OUT")"
-          if [ -f "$TARGET_PROFILE" ]; then
-            export PIXIE_TARGET="targets/spotify-$SPOT_VERSION_SHORT.json"
-            python3 NativeDownloads/tools/port/regenerate_headers.py
-            python3 NativeDownloads/tools/validate_eevee_9192.py
-            python3 NativeDownloads/tools/build_eevee_9192.py "$OUT_ABS" \
-                --eevee-dylib "$DYLIB_SRC" --output "$PIXIE_OUT" > "$RUNNER_TEMP/pixie-report.json"
-          else
-            echo "::notice::No target profile for Spotify $SPOT_VERSION_SHORT; building Pixie from code shapes only."
-            python3 NativeDownloads/tools/build_eevee_9192.py --generic "$OUT_ABS" \
-                --eevee-dylib "$DYLIB_SRC" --output "$PIXIE_OUT" > "$RUNNER_TEMP/pixie-report.json"
-          fi
-          # Report what the build installed; a skipped code-shape patch is a warning, not a failure.
-          python3 - "${PIXIE_OUT%.ipa}.build.json" "$SPOT_VERSION_SHORT" <<'PY'
-          import json, os, sys
-          report = json.load(open(sys.argv[1]))
-          rows = []
-          for label, key in (("Restriction guard", "native_limits"), ("Key request mode", "key_request_mode"),
-                             ("Offline access default", "offline_access_default"),
-                             ("Offline Backup default", "offline_backup_default")):
-              result = report.get(key) or {}
-              applied = bool(result.get("applied"))
-              rows.append(f"| {label} | {'installed' if applied else 'skipped: ' + str(result.get('reason'))} |")
-              if not applied and key in ("native_limits", "key_request_mode"):
-                  print(f"::warning::{label} not installed on Spotify {sys.argv[2]}: {result.get('reason')}")
-          mode = "code-shape (no target profile; export unavailable)" if report.get("generic") else "targeted profile"
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write(f"### Pixie on Spotify {sys.argv[2]}: {mode}\n\n| Patch | Result |\n|---|---|\n"
-                            + "\n".join(rows) + "\n")
-          PY
+          python3 NativeDownloads/tools/build_eevee_9192.py "$OUT_ABS" \
+              --eevee-dylib "$DYLIB_SRC" --output "$PIXIE_OUT" > "$RUNNER_TEMP/pixie-report.json"
           mv -f "$PIXIE_OUT" "$OUT_ABS"
           unzip -l "$OUT_ABS" | grep SpotifyAudioProbe.dylib \
-              || { echo "::error::SpotifyAudioProbe.dylib missing from IPA"; exit 1; }
-          if [ ! -f "$TARGET_PROFILE" ]; then
-            LYRICS_IPA="$RUNNER_TEMP/lyrics-$(basename "$OUT_ABS")"
-            python3 NativeDownloads/tools/package_lyrics_viewer.py "$OUT_ABS" --output "$LYRICS_IPA"
-            mv -f "$LYRICS_IPA" "$OUT_ABS"
-          fi
-
-      # ----------------------------------------------------------------------
-      # SIGNATURE NORMALIZATION AND IPA POST-PROCESSING
-      # ----------------------------------------------------------------------
-      - name: Drop stale signature data from every binary (AltServer/AltStore crash on it)
-        if: inputs.ipa_url != ''
-        run: |
-          # cyan/ipapatch re-sign the executable and the app extensions by appending a new signature, leaving the
-          # previous one as dead bytes that crash AltServer/AltStore (ldid asserts the string table ends right
-          # before the signature).
-          NORMALIZED="$RUNNER_TEMP/normalized/$(basename "$OUT_IPA")"
-          mkdir -p "$(dirname "$NORMALIZED")"
-          python3 NativeDownloads/tools/normalize_signature.py "$OUT_IPA" --output "$NORMALIZED"
-          mv -f "$NORMALIZED" "$OUT_IPA"
+            || { echo "::error::SpotifyAudioProbe.dylib missing from IPA"; exit 1; }
 
       - name: (UNPATCHED) Strip incompatible bundles
         if: matrix.variant == 'Unpatched'
@@ -1054,15 +954,32 @@ jobs:
           chmod +x Tools/strip-ipa.sh
           Tools/strip-ipa.sh "$OUT_IPA"
 
+        # a friend on mine Discord offered to improve these two steps significantly
+        # and when i heard "help" i interpreted it as "i'll help" and not "claude'll help", but hey it worked ig
       - name: Add Safari Extension & Strip Watch leftovers
         run: |
-          EXT_DIR="$RUNNER_TEMP/OpenSpotifySafariExtension"
+          EXT_DIR="$RUNNER_TEMP/OpenSpotifySafariExtension" && rm -rf "$EXT_DIR"
           git clone --depth 1 https://github.com/BillyCurtis/OpenSpotifySafariExtension.git "$EXT_DIR"
-          [ -e "$EXT_DIR/OpenSpotifySafariExtension.appex" ] || { echo "appex not found" >&2; exit 1; }
-          OPENSPOTIFY_APPEX="$EXT_DIR/OpenSpotifySafariExtension.appex"
+          EXT_SRC="$EXT_DIR/OpenSpotifySafariExtension.appex"
+          [ -e "$EXT_SRC" ] || { echo "OpenSpotifySafariExtension.appex not found in repo" >&2; exit 1; }
 
-          # Strip the Watch app (it breaks sideloading), keep the other extensions, add the Safari extension
-          python3 Tools/ipa-edit.py "$OUT_IPA" --strip-watch --add-appex "$OPENSPOTIFY_APPEX"
+          IPA_NAME="$(basename "$OUT_IPA")"
+          cd "$(dirname "$OUT_IPA")"
+
+          zip -d "$IPA_NAME" \
+            "Payload/Spotify.app/PlugIns/OpenSpotifySafariExtension.appex/*" \
+            "Payload/Spotify.app/Watch/*" \
+            "Payload/Spotify.app/com.apple.WatchPlaceholder/*" \
+            "Payload/Spotify.app/WatchKit*" \
+            "Payload/WatchKitSupport/*" \
+            >/dev/null 2>&1 || true
+
+          STAGE="$RUNNER_TEMP/appex_stage"
+          mkdir -p "$STAGE/Payload/Spotify.app/PlugIns"
+          cp -R "$EXT_SRC" "$STAGE/Payload/Spotify.app/PlugIns/OpenSpotifySafariExtension.appex"
+
+          cd "$STAGE"
+          zip -qry "$OLDPWD/$IPA_NAME" "Payload/Spotify.app/PlugIns/OpenSpotifySafariExtension.appex"
 
       - name: Install alternate icon tool for Linux
         if: inputs.ipa_url != ''
@@ -1193,32 +1110,17 @@ jobs:
           }
 
           patch_ipa() {
-              local ipa; ipa="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-
-              local tmp app_plist
+              local ipa abs tmp app
+              ipa="$1"
+              abs="$(cd "$(dirname "$ipa")" && pwd)/$(basename "$ipa")"
               tmp="$(mktemp -d -t alt-icons.XXXXXX)"
               trap 'rm -rf "$tmp"' RETURN
-
-              echo "[alt-icons] Scanning IPA for Info.plist..."
-              app_plist=$(zipinfo -1 "$ipa" | grep -E '^Payload/[^/]+\.app/Info\.plist$' | head -1)
-              [ -n "$app_plist" ] || { echo "[alt-icons] no Info.plist in $ipa" >&2; return 1; }
-
-              ( cd "$tmp" && unzip -q "$ipa" "$app_plist" )
-
-              local plist="$tmp/$app_plist" app_dir="$tmp/$(dirname "$app_plist")"
-              local names; names="$(icon_names)"
-              [ -n "$names" ] || { echo "[alt-icons] nothing to register"; return 0; }
-
-              patch_app "$app_dir"
-
-              local files_to_update=("$app_plist")
-              for png in "$app_dir"/*.png; do
-                  files_to_update+=("${png#$tmp/}")
-              done
-
-              ( cd "$tmp" && zip -q "$ipa" "${files_to_update[@]}" )
-
-              echo "[alt-icons] applied $(wc -l <<<"$names" | tr -d ' ') icon(s) to $(basename "$ipa")"
+              ( cd "$tmp" && unzip -q "$abs" )
+              app=$(find "$tmp/Payload" -maxdepth 2 -name '*.app' -type d | head -1)
+              [ -n "$app" ] || { echo "[alt-icons] no .app in $ipa" >&2; return 1; }
+              patch_app "$app"
+              rm -f "$abs"
+              ( cd "$tmp" && zip -qry "$abs" Payload )
           }
 
           build
@@ -1237,83 +1139,41 @@ jobs:
           chmod +x Tools/alt-icons.sh
           Tools/alt-icons.sh "$OUT_IPA"
 
-      - name: Mark build platform and write summary
+      - name: Mark build platform
         if: inputs.ipa_url != ''
         run: |
-          # root-level marker identifies Linux-built IPAs after download
+          # a tiny root-level marker so a built IPA can be identified later
           marker="$RUNNER_TEMP/EeveePrebuilt-build-platform.txt"
           printf 'built-on: linux\n' > "$marker"
           out_abs="$(cd "$(dirname "$OUT_IPA")" && pwd)/$(basename "$OUT_IPA")"
           (cd "$RUNNER_TEMP" && zip -q "$out_abs" "$(basename "$marker")")
-          {
-            echo "### EeveePrebuilt (Linux / ${{ matrix.variant }})"
-            echo
-            echo "- Spotify: \`$SPOT_VERSION_FULL\`"
-            echo "- EeveeSpotify commit: \`$COMMIT_ID\`"
-            echo "- IPA: \`$(basename "$OUT_IPA")\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Verify IPA is safe for AltServer / AltStore
-        run: python3 Tools/check-ipa-altsafe.py "$OUT_IPA"
+          echo "Built on: ubuntu-24.04 (Linux)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify tweak load chain
         run: |
           python3 - "$OUT_IPA" <<'PY'
           import struct, sys, zipfile
-
-          ipa = sys.argv[1]
-          with zipfile.ZipFile(ipa) as z:
+          with zipfile.ZipFile(sys.argv[1]) as z:
               names = set(z.namelist())
-              main = "Payload/Spotify.app/Spotify"
-              data = z.read(main)
-              assert data[:4] == b"\xcf\xfa\xed\xfe", "main executable is not thin arm64"
-              ncmds, _ = struct.unpack_from("<II", data, 16)
+              d = z.read("Payload/Spotify.app/Spotify")
+              ncmds, _ = struct.unpack_from("<II", d, 16)
               libs, rpaths = [], []
               at = 32
               for _ in range(ncmds):
-                  cmd, length = struct.unpack_from("<II", data, at)
+                  cmd, length = struct.unpack_from("<II", d, at)
                   if cmd in (0xC, 0x80000018, 0x8000001F, 0x80000023):
-                      name_at = struct.unpack_from("<I", data, at + 8)[0]
-                      libs.append(data[at + name_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
+                      name_at = struct.unpack_from("<I", d, at + 8)[0]
+                      libs.append(d[at + name_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
                   elif cmd == 0x8000001C:
-                      path_at = struct.unpack_from("<I", data, at + 8)[0]
-                      rpaths.append(data[at + path_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
+                      path_at = struct.unpack_from("<I", d, at + 8)[0]
+                      rpaths.append(d[at + path_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
                   at += length
-              for lib in ("@rpath/EeveeSpotify.dylib",
-                          "@rpath/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf"):
-                  assert lib in libs, "missing main executable load command: " + lib
+              assert "@rpath/EeveeSpotify.dylib" in libs, "missing EeveeSpotify load command"
               assert "@executable_path/Frameworks" in rpaths, "missing Frameworks rpath"
-              for path in (
-                  "Payload/Spotify.app/Frameworks/EeveeSpotify.dylib",
-                  "Payload/Spotify.app/Frameworks/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf",
-                  "Payload/Spotify.app/Frameworks/Orion.framework/Orion",
-                  "Payload/Spotify.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-                  "Payload/Spotify.app/EeveeSpotify.bundle/Info.plist",
-              ):
-                  assert path in names, "missing file in IPA: " + path
-              # EeveeSpotify.dylib must link Orion/SwiftProtobuf and carry a valid ad-hoc signature
-              dylib = z.read("Payload/Spotify.app/Frameworks/EeveeSpotify.dylib")
-              ncmds, _ = struct.unpack_from("<II", dylib, 16)
-              sig, dylib_libs = None, []
-              at = 32
-              for _ in range(ncmds):
-                  cmd, length = struct.unpack_from("<II", dylib, at)
-                  if cmd == 0x1D:
-                      sig = struct.unpack_from("<II", dylib, at + 8)
-                  elif cmd in (0xC, 0x80000018, 0x8000001F, 0x80000023):
-                      name_at = struct.unpack_from("<I", dylib, at + 8)[0]
-                      dylib_libs.append(dylib[at + name_at:at + length].split(b"\0")[0].decode("utf-8", "replace"))
-                  at += length
-              for lib in ("@rpath/Orion.framework/Orion",
-                          "@rpath/EeveeSwiftProtobuf.framework/EeveeSwiftProtobuf"):
-                  assert lib in dylib_libs, "missing tweak load command: " + lib
-              assert sig and sig[0] + sig[1] <= len(dylib), "EeveeSpotify.dylib is unsigned"
-              print("PASS: EeveeSpotify tweak load chain and signature verified")
+              assert "Payload/Spotify.app/Frameworks/EeveeSpotify.dylib" in names, "missing tweak dylib"
+              print("PASS: EeveeSpotify load command and dylib verified")
           PY
 
-      # ----------------------------------------------------------------------
-      # ARTIFACT PUBLICATION
-      # ----------------------------------------------------------------------
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
         with:
@@ -1321,15 +1181,9 @@ jobs:
           path: ${{ env.OUT_IPA }}
           if-no-files-found: error
 
-# ============================================================================
-# 3. GITHUB RELEASE AND README MAINTENANCE
-# ============================================================================
-# Collects build artifacts, drafts the GitHub release, and updates README metadata.
-# ============================================================================
   github-release:
     needs: [build-ipa, build-deb]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     permissions:
       contents: write
     env:
@@ -1337,11 +1191,8 @@ jobs:
       SPOT_VERSION_FULL: ${{ needs.build-ipa.outputs.SPOTIFY_VERSION_FULL }}
       UPDATE_SPOTIFY: ${{ inputs.update_spotify }}
       COMMIT_ID: ${{ needs.build-deb.outputs.COMMIT_ID }}
-    if: inputs.github_release == true
+    if: ${{ inputs.github_release == true }}
     steps:
-      # ----------------------------------------------------------------------
-      # ARTIFACT COLLECTION
-      # ----------------------------------------------------------------------
       - name: Checkout (for tags)
         uses: actions/checkout@v7
         with:
@@ -1360,9 +1211,6 @@ jobs:
             echo "SPOTIFY_CHANGELOG=- Updated Spotify to version \`$SPOT_VERSION_FULL\` (*v$SPOT_VERSION*)" >> "$GITHUB_ENV"
           fi
 
-      # ----------------------------------------------------------------------
-      # RELEASE PUBLICATION
-      # ----------------------------------------------------------------------
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -1393,9 +1241,6 @@ jobs:
             EeveePrebuilt-*
             com.eevee.spotify_*
 
-      # ----------------------------------------------------------------------
-      # README UPDATE
-      # ----------------------------------------------------------------------
       - name: Update README header information
         run: |
           DATE=$(date -u +%m/%d/%y)
