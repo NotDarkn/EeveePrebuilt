@@ -9,11 +9,11 @@ on:
         required: true
         type: string
       ipa_url:
-        description: "URL to a decrypted Spotify IPA"
+        description: "URL to a decrypted Spotify IPA (Linux-built tweak is experimental and may not load on device)"
         required: false
         type: string
       pixie:
-        description: "Add Pixie download manager (disabled on Linux until ESR 7.6.0 compatibility is fixed)"
+        description: "Add Pixie download manager (experimental on Linux; very likely broken with current ESR 7.6.0 — keep off)"
         default: false
         required: false
         type: boolean
