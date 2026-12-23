@@ -46,6 +46,8 @@ env:
   THEOS_SWIFT_TOOLCHAIN_VERSION: "6.3.2"
   IOS_SDK_VERSION: "26.5"
   IOS_SDK_SOURCE_COMMIT: "1b92ff4a8928f582876e1d388d1381c6a0c59eb9"
+  # avoid the RCODESIGN_ prefix: rcodesign parses those as config keys
+  APPLE_CODESIGN_VERSION: "0.29.0"
   PROTOBUF_RELEASE_TAG: "9.2.0-871a70e"
   PROTOBUF_RELEASE_COMMIT: "871a70e"
 
@@ -781,11 +783,18 @@ jobs:
           [ -f "$SDK/SDKSettings.json" ] && [ -x "$CLANG" ] && [ -x "$SWIFTC" ] \
             || { echo "::error::cross toolchain / SDK cache missing for signing shims"; exit 1; }
 
-          # ldid ships in the cross toolchain and produces the ad-hoc signatures
-          # LiveContainer / Theos expect; rcodesign wrote .unsigned identities
-          # that dyld could silently refuse for weak-injected dylibs.
-          LDID="$THEOS/toolchain/linux/iphone/bin/ldid"
-          [ -x "$LDID" ] || { echo "::error::ldid missing from cross toolchain"; exit 1; }
+          # rcodesign with ad-hoc signing (-) sets CS_ADHOC (0x2) and preserves
+          # entitlements, matching Apple codesign and cyan for the main app.
+          ARCH=$(uname -m)
+          case "$ARCH" in
+            x86_64) TOOL_ARCH=x86_64-unknown-linux-musl ;;
+            aarch64|arm64) TOOL_ARCH=aarch64-unknown-linux-musl ;;
+            *) echo "::error::unsupported runner architecture: $ARCH"; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-${TOOL_ARCH}.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP"
+          RCODESIGN="$(find "$RUNNER_TEMP" -type f -name rcodesign -perm -u+x -print -quit)"
+          [ -n "$RCODESIGN" ] || { echo "::error::rcodesign download failed"; exit 1; }
           OBJDUMP="$(command -v llvm-objdump || command -v llvm-objdump-16 \
             || find /usr/lib/llvm-* -type f -name 'llvm-objdump*' -executable -print -quit)"
           [ -n "$OBJDUMP" ] || { echo "::error::llvm-objdump not found"; exit 1; }
@@ -827,10 +836,13 @@ jobs:
                               handle.write(b"\0" * pad)
                           sys.exit(0)
                       at += length
-          # ldid -S<entitlements> preserves the XML entitlements slot exactly;
-          # ldid -S with no file signs ad-hoc with empty entitlements.
-          flag = "-S" + (os.path.abspath(ent) if ent else "")
-          subprocess.run([os.environ["LDID_BIN"], flag, target], check=True)
+          # Re-signing the main executable with entitlements must stay ad-hoc
+          # (CS_ADHOC = 0x2); ldid clears that flag and breaks iOS validation.
+          cmd = [os.environ["SIGNER_BIN"], "sign"]
+          if ent:
+              cmd += ["--entitlements-xml-file", os.path.abspath(ent)]
+          cmd += [target]
+          subprocess.run(cmd, check=True, cwd=os.environ["RUNNER_TEMP"])
           PY
           cat > "$PIXIE_SHIMS/dyld_info" <<'PY'
           #!/usr/bin/env python3
@@ -926,7 +938,7 @@ jobs:
           chmod +x "$PIXIE_SHIMS/codesign" "$PIXIE_SHIMS/dyld_info" "$PIXIE_SHIMS/xcrun"
 
           echo "$PIXIE_SHIMS" >> "$GITHUB_PATH"
-          echo "LDID_BIN=$LDID" >> "$GITHUB_ENV"
+          echo "SIGNER_BIN=$RCODESIGN" >> "$GITHUB_ENV"
           echo "LLVM_OBJDUMP=$OBJDUMP" >> "$GITHUB_ENV"
           echo "SHIM_SDK=$SDK" >> "$GITHUB_ENV"
 
