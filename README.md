@@ -3,7 +3,7 @@
 </a>
 
 ---
-**Last Update:** `12/23/26` (MM/DD/YY) <br />
+**Last Update:** `12/24/26` (MM/DD/YY) <br />
 **Spotify Version:** `9.2.10.3040`
 
 This repository serves to provide prebuilt IPAs of [EeveeSpotifyReincarnated](https://github.com/SideloadLabs/EeveeSpotifyReincarnated) while staying as updated as possible with both the tweak and Spotify. Originally made for myself, but now for everyone else too.
