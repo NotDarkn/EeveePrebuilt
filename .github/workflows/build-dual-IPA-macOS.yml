@@ -17,7 +17,7 @@ on:
     inputs:
       branch:
         description: "Branch to build from"
-        default: "7.6.0"
+        default: "Master"
         required: true
         type: string 
       ipa_url:
